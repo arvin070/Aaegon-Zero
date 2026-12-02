@@ -1,0 +1,34 @@
+# AI security policy. Restart the ai-detection service after editing it:
+# invalid settings stop the service from starting.
+
+version = "1"
+
+# Domains to protect from imitation, such as your own and your bank's.
+protected_domains = []
+
+# Links to these domains and their subdomains are always flagged.
+blocked_domains = []
+
+# Agent actions are denied unless listed here, and every resource must match.
+# - urls: hosts allowed over HTTPS. "*.example.com" matches subdomains only.
+# - paths: absolute directories or files. Symbolic links are not resolved, so the
+#   application must also check the real path.
+# - identifiers: exact values.
+# Tools need approval unless requires_approval = false. Approvals cannot be recorded
+# yet, so those tools always return "approval_required".
+#
+# [[applications]]
+# asset_id = "app-support"
+#
+# [[applications.agents]]
+# id = "support-bot"
+# max_actions_per_minute = 30
+#
+# [[applications.agents.tools]]
+# name = "search_docs"
+# urls = ["docs.example.com"]
+# requires_approval = false
+#
+# [[applications.agents.tools]]
+# name = "delete_file"
+# paths = ["/srv/support/uploads"]

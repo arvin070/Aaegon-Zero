@@ -1,0 +1,15 @@
+.git
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
+.venv
+**/__pycache__
+**/node_modules
+**/dist
+/data
+/models
+/datasets
+/secrets
+/backups
+/decoys

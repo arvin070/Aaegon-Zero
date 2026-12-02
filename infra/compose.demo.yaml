@@ -1,0 +1,45 @@
+# The isolated demo. Use it with: ./aegis.sh demo start
+# It is a separate Compose project with its own database, keys, models and networks.
+# Only the dashboard is published. No other service can reach the internet.
+services:
+  backend:
+    networks: !override [default]
+    ports: !reset []
+
+  response:
+    networks: !override [default, policy]
+    ports: !reset []
+
+  deception:
+    volumes:
+      # Never use the real decoy folder.
+      - type: tmpfs
+        target: /decoy-files
+        tmpfs:
+          size: 1048576
+
+  simulator:
+    build:
+      context: ..
+      dockerfile: infra/python.Dockerfile
+      args:
+        EXTRAS: backend
+        PACKAGES: shared backend detection deception response demo
+    command: ["python", "-m", "demo"]
+    init: true
+    read_only: true
+    tmpfs: ["/tmp:size=16m,noexec,nosuid,nodev"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    env_file: ${AEGIS_ENV_FILE:?Use ./aegis.sh demo start}
+    environment:
+      AEGIS_DB_HOST: postgres
+      AEGIS_REDIS_HOST: redis
+    # This is the demo's own key. The real one is never mounted here.
+    secrets: [aegis_db_password, aegis_redis_password, response_master_key]
+    networks: [default]
+    depends_on:
+      backend:
+        condition: service_healthy
+    mem_limit: 192m

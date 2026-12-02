@@ -1,0 +1,84 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "aegiszero-x"
+version = "0.1.0"
+description = "Self-hosted predictive cybersecurity platform"
+requires-python = "==3.12.*"
+dependencies = [
+    "pydantic>=2.10,<3",
+    "pydantic-settings>=2.7,<3",
+]
+
+# One extra per deployable component; shared code uses only the base dependencies.
+[project.optional-dependencies]
+agent = ["psutil>=6.1,<8"]
+backend = [
+    "alembic>=1.14,<2",
+    "asyncpg>=0.30,<1",
+    "fastapi>=0.115,<1",
+    "redis>=5.2,<8",
+    "sqlalchemy[asyncio]>=2.0.36,<2.1",
+    "uvicorn>=0.34,<1",
+    "websockets>=14,<17",
+]
+# Install together with "backend", which provides database access.
+detection = [
+    "numpy>=2,<3",
+    "scikit-learn>=1.6,<2",
+    "xgboost-cpu>=3,<4",
+]
+# Install together with "backend", which provides the API and database access.
+ai = [
+    "numpy>=2,<3",
+    "onnxruntime>=1.20,<2",
+    "tokenizers>=0.21,<1",
+]
+# The same as "ai", but with GPU support. The two cannot be installed together.
+ai-gpu = [
+    "numpy>=2,<3",
+    "onnxruntime-gpu[cuda,cudnn]>=1.21,<2",
+    "tokenizers>=0.21,<1",
+]
+# Install together with "backend", which provides the API and database access.
+intelligence = [
+    "neo4j>=5.26,<7",
+    "networkx>=3.4,<4",
+]
+# Install together with "backend", which provides the API and database access.
+prediction = [
+    "networkx>=3.4,<4",
+    "numpy>=2,<3",
+]
+# Only for training the optional temporal GNN.
+gnn = ["torch>=2.6,<3"]
+
+# The CPU build avoids several gigabytes of GPU libraries that this small model
+# does not need.
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv]
+conflicts = [[{ extra = "ai" }, { extra = "ai-gpu" }]]
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu", extra = "gnn" }]
+
+[tool.hatch.build.targets.wheel]
+packages = [
+    "agent",
+    "backend",
+    "deception",
+    "demo",
+    "detection",
+    "intelligence",
+    "learning",
+    "prediction",
+    "response",
+    "shared",
+    "twin",
+]

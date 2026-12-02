@@ -1,0 +1,17 @@
+# Optional: run the transformer models on an NVIDIA GPU. Nothing else uses one. Needs
+# the NVIDIA driver and Container Toolkit. Use it with: ./aegis.sh start --gpu
+services:
+  ai-detection:
+    build:
+      args:
+        EXTRAS: backend ai-gpu
+    environment:
+      AEGIS_AI_DEVICE: cuda
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    mem_limit: 2560m

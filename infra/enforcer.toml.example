@@ -1,0 +1,41 @@
+# This device's own containment policy. Only root can change it, and the response
+# service cannot override it. After editing, run: sudo systemctl restart aegis-enforcer
+#
+# Local emergency stop, which also works without the response service:
+#   sudo touch /etc/aegiszero/enforcer.stop
+# Everything is undone, and nothing new is applied until you delete that file.
+
+# The installer fills in this device's asset ID.
+authorized_asset = "ASSET_ID"
+
+# Must use https unless the response service is on this device.
+backend_url = "http://127.0.0.1:8006"
+
+# An action is enforced only if this and AEGIS_CONTAINMENT_MODE are both "enforce".
+mode = "dry_run"
+
+allowed_actions = ["block_address", "restrict_session", "suspend_process", "isolate_host"]
+
+# From 60 to 3600.
+max_duration_seconds = 900
+
+# Networks that can never be blocked and stay reachable during isolation. Isolation is
+# refused if this is empty. Include the network you manage this device from. If the
+# response service runs here in Docker, also include Docker's networks, for example:
+# trusted_networks = ["192.168.1.0/24", "172.16.0.0/12"]
+trusted_networks = []
+
+# Accounts whose processes and sessions can never be restricted. Root and system
+# accounts are always protected.
+protected_users = []
+
+# Extra process names to protect. The main desktop and login processes already are.
+protected_processes = []
+
+# System services are protected unless listed here, such as ["example.service"].
+# Critical services and root processes stay protected even if listed.
+allowed_units = []
+
+# Undo everything after this many seconds without contact, from 60 to 900. Isolation
+# always uses 60.
+lost_contact_seconds = 300

@@ -1,0 +1,559 @@
+# Use ./aegis.sh to run this. It creates the secrets and chooses the right profiles.
+#
+# Networks:
+# - default: internal, with no internet access. Most services use only this one.
+# - edge: for services with published ports. Every port accepts only local connections.
+# - policy, twin and decoy: separate networks for OPA, the twin and the decoy sensor.
+name: aegiszero-x
+
+x-hardening: &hardening
+  read_only: true
+  tmpfs: ["/tmp:size=256m,noexec,nosuid,nodev"]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: unless-stopped
+
+# Settings only. Secrets are mounted as files, so they are not in the environment.
+x-environment: &environment
+  AEGIS_DB_HOST: postgres
+  AEGIS_DB_PORT: "5432"
+  AEGIS_REDIS_HOST: redis
+  AEGIS_REDIS_PORT: "6379"
+  AEGIS_MODEL_DIR: /models
+  AEGIS_INFRASTRUCTURE_FILE: /config/infrastructure.toml
+  AEGIS_AI_POLICY_FILE: /config/ai-policy.toml
+  AEGIS_OPTIONAL_SERVICES: ${AEGIS_OPTIONAL_SERVICES:-true}
+  # Small models run faster without extra threads.
+  OMP_NUM_THREADS: "1"
+  OPENBLAS_NUM_THREADS: "1"
+  # Models are always local, so never contact a model hub.
+  HF_HUB_OFFLINE: "1"
+  # ONNX Runtime would otherwise try to send usage data.
+  ORT_DISABLE_TELEMETRY: "1"
+  TOKENIZERS_PARALLELISM: "false"
+
+# For services that do not use Redis. It is required, but this value never works.
+x-no-redis: &no-redis
+  <<: *environment
+  AEGIS_REDIS_PASSWORD: not-used-by-this-service
+
+x-python: &python
+  <<: *hardening
+  env_file: ${AEGIS_ENV_FILE:-../.env}
+  environment: *environment
+  secrets: [aegis_db_password, aegis_redis_password]
+  depends_on: &ready
+    migrate:
+      condition: service_completed_successfully
+    redis:
+      condition: service_healthy
+
+x-health: &health
+  interval: 15s
+  timeout: 5s
+  retries: 3
+  start_period: 30s
+
+x-config: &config
+  type: bind
+  source: ${AEGIS_CONFIG_DIR:-../config}
+  target: /config
+  read_only: true
+  bind:
+    create_host_path: false
+
+x-datasets: &datasets
+  type: bind
+  source: ../datasets
+  target: /datasets
+  read_only: true
+  bind:
+    create_host_path: false
+
+services:
+  # Storage
+
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    networks: [default, twin]
+    command:
+      - postgres
+      - -c
+      - shared_buffers=192MB
+      - -c
+      - work_mem=8MB
+      - -c
+      - max_connections=120
+    environment:
+      POSTGRES_DB: ${AEGIS_DB_NAME:-aegiszero}
+      POSTGRES_USER: ${AEGIS_DB_USER:-aegiszero}
+      POSTGRES_PASSWORD_FILE: /run/secrets/aegis_db_password
+    secrets: [aegis_db_password]
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", 'pg_isready -h 127.0.0.1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 768m
+
+  redis:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    command: ["redis-server", "/usr/local/etc/redis/redis.conf"]
+    configs:
+      - source: redis_conf
+        target: /usr/local/etc/redis/redis.conf
+    secrets: [redis_auth]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - REDISCLI_AUTH="$$(sed 's/^requirepass //' /run/secrets/redis_auth)" redis-cli ping | grep -q PONG
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 384m
+
+  # Core services
+
+  migrate:
+    <<: *python
+    build:
+      context: ..
+      dockerfile: infra/python.Dockerfile
+      args:
+        EXTRAS: backend
+        PACKAGES: shared backend
+    command: ["alembic", "-c", "backend/alembic.ini", "upgrade", "head"]
+    environment: *no-redis
+    secrets: [aegis_db_password]
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    mem_limit: 256m
+
+  backend:
+    <<: *python
+    build:
+      context: ..
+      dockerfile: infra/python.Dockerfile
+      args:
+        EXTRAS: backend
+        PACKAGES: shared backend
+    command: ["uvicorn", "--factory", "backend.main:create_app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log", "--limit-concurrency", "128", "--ws-max-size", "4096"]
+    networks: [default, edge]
+    ports: # Used by agents on this device.
+      - "127.0.0.1:${AEGIS_BACKEND_PORT:-8000}:8000"
+    healthcheck:
+      <<: *health
+      test: ["CMD", "python", "-c", "import urllib.request as r; r.urlopen('http://127.0.0.1:8000/api/v1/health/live', timeout=3)"]
+    mem_limit: 384m
+
+  # Do not scale this service; raise AEGIS_PIPELINE_CONSUMERS instead. The fixed hostname
+  # keeps its Redis consumer names the same.
+  worker:
+    <<: *python
+    build:
+      context: ..
+      dockerfile: infra/python.Dockerfile
+      args:
+        EXTRAS: backend
+        PACKAGES: shared backend
+    command: ["python", "-m", "backend.worker"]
+    hostname: pipeline-worker
+    stop_grace_period: 20s
+    mem_limit: 256m
+
+  # Do not scale this service: it keeps detection state in memory.
+  detection:
+    <<: *python
+    build:
+      context: ..
+      dockerfile: infra/python.Dockerfile
+      args:
+        EXTRAS: backend detection
+        PACKAGES: shared backend detection
+    command: ["python", "-m", "detection.service"]
+    stop_grace_period: 20s
+    volumes:
+      - models:/models:ro
+    mem_limit: 768m
+
+  # Do not scale this service: it must be the only one writing the graph.
+  intelligence:
+    <<: *python
+    build:
+      context: ..
+      dockerfile: infra/python.Dockerfile
+      args:
+        EXTRAS: backend intelligence
+        PACKAGES: shared backend detection intelligence
+    command: ["uvicorn", "--factory", "intelligence.app:create_app", "--host", "0.0.0.0", "--port", "8002", "--no-access-log", "--limit-concurrency", "32"]
+    secrets: [aegis_db_password, aegis_redis_password, aegis_neo4j_password]
+    stop_grace_period: 20s
+    healthcheck:
+      <<: *health
+      test: ["CMD", "python", "-c", "import urllib.request as r; r.urlopen('http://127.0.0.1:8002/api/v1/health/live', timeout=3)"]
+    mem_limit: 896m
+
+  prediction:
+    <<: *python
+    build:
+      context: ..
+      dockerfile: infra/python.Dockerfile
+      args:
+        EXTRAS: backend prediction
+        PACKAGES: shared backend detection intelligence prediction
+    command: ["uvicorn", "--factory", "prediction.app:create_app", "--host", "0.0.0.0", "--port", "8003", "--no-access-log", "--limit-concurrency", "32"]
+    stop_grace_period: 20s
+    volumes:
+      - models:/models:ro
+      - *config
+    healthcheck:
+      <<: *health
+      test: ["CMD", "python", "-c", "import urllib.request as r; r.urlopen('http://127.0.0.1:8003/api/v1/health/live', timeout=3)"]
+    mem_limit: 640m
+
+  # Open Policy Agent. Only the response service can reach it.
+  opa:
+    <<: *hardening
+    image: openpolicyagent/opa:1.23.0-static
+    command: ["run", "--server", "--addr=0.0.0.0:8181", "--log-level=error", "/policies"]
+    networks: [policy]
+    volumes:
+      - type: bind
+        source: ../policies/response
+        target: /policies
+        read_only: true
+        bind:
+          create_host_path: false
+    mem_limit: 128m
+
+  # Only this service gets the response master key. Do not scale it.
+  response:
+    <<: *python
+    build:
+      context: ..
+      dockerfile: infra/python.Dockerfile
+      args:
+        EXTRAS: backend prediction
+        PACKAGES: shared backend detection intelligence prediction response
+    command: ["uvicorn", "--factory", "response.app:create_app", "--host", "0.0.0.0", "--port", "8006", "--no-access-log", "--limit-concurrency", "32"]
+    networks: [default, edge, policy]
+    ports: # Used by the enforcer on this device.
+      - "127.0.0.1:${AEGIS_RESPONSE_PORT:-8006}:8006"
+    secrets: [aegis_db_password, aegis_redis_password, response_master_key]
+    depends_on:
+      <<: *ready
+      opa:
+        condition: service_started
+    stop_grace_period: 20s
+    volumes:
+      - audit_anchor:/audit-anchor
+      - *config
+    healthcheck:
+      <<: *health
+      test: ["CMD", "python", "-c", "import urllib.request as r; r.urlopen('http://127.0.0.1:8006/api/v1/health/live', timeout=3)"]
+    mem_limit: 384m
+
+  # The only running service that can write to the model volume. Do not scale it.
+  learning:
+    <<: *python
+    build:
+      context: ..
+      dockerfile: infra/python.Dockerfile
+      args:
+        EXTRAS: backend detection
+        PACKAGES: shared backend detection intelligence prediction learning
+    command: ["uvicorn", "--factory", "learning.app:create_app", "--host", "0.0.0.0", "--port", "8007", "--no-access-log", "--limit-concurrency", "32"]
+    stop_grace_period: 20s
+    volumes:
+      - models:/models
+    healthcheck:
+      <<: *health
+      test: ["CMD", "python", "-c", "import urllib.request as r; r.urlopen('http://127.0.0.1:8007/api/v1/health/live', timeout=3)"]
+    cpus: 2
+    mem_limit: 1536m
+
+  # The dashboard, and the gateway to every API.
+  frontend:
+    <<: *hardening
+    build:
+      context: ..
+      dockerfile: infra/frontend.Dockerfile
+    networks: [default, edge, twin]
+    ports:
+      - "127.0.0.1:${AEGIS_PORT:-3000}:8080"
+    depends_on:
+      backend:
+        condition: service_healthy
+    mem_limit: 128m
+
+  # Optional services (the "full" profile)
+
+  # Do not scale this service: it tracks behaviour and action limits in memory.
+  ai-detection:
+    <<: *python
+    profiles: [full]
+    build:
+      context: ..
+      dockerfile: infra/python.Dockerfile
+      args:
+        EXTRAS: backend ai
+        PACKAGES: shared backend detection
+    command: ["uvicorn", "--factory", "detection.ai.app:create_app", "--host", "0.0.0.0", "--port", "8001", "--no-access-log", "--limit-concurrency", "32"]
+    volumes:
+      - models:/models:ro
+      - *config
+    healthcheck:
+      <<: *health
+      test: ["CMD", "python", "-c", "import urllib.request as r; r.urlopen('http://127.0.0.1:8001/api/v1/health/live', timeout=3)"]
+    cpus: 2
+    mem_limit: 1536m
+
+  # Isolated: it can reach only PostgreSQL. It is available through the gateway.
+  twin:
+    <<: *python
+    profiles: [full]
+    build:
+      context: ..
+      dockerfile: infra/python.Dockerfile
+      args:
+        EXTRAS: backend prediction
+        PACKAGES: shared backend detection intelligence prediction twin
+    command: ["uvicorn", "--factory", "twin.app:create_app", "--host", "0.0.0.0", "--port", "8004", "--no-access-log", "--limit-concurrency", "16"]
+    environment: *no-redis
+    secrets: [aegis_db_password]
+    networks: [twin]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    stop_grace_period: 20s
+    volumes:
+      - *config
+    healthcheck:
+      <<: *health
+      test: ["CMD", "python", "-c", "import urllib.request as r; r.urlopen('http://127.0.0.1:8004/api/v1/twin/health', timeout=3)"]
+    cpus: 2
+    mem_limit: 1g
+
+  # Manages decoys. It has no access to Docker and shares no network with the sensor.
+  # Do not scale this service.
+  deception:
+    <<: *python
+    profiles: [full]
+    build:
+      context: ..
+      dockerfile: infra/python.Dockerfile
+      args:
+        EXTRAS: backend prediction
+        PACKAGES: shared backend detection intelligence prediction deception
+    command: ["uvicorn", "--factory", "deception.app:create_app", "--host", "0.0.0.0", "--port", "8005", "--no-access-log", "--limit-concurrency", "32"]
+    # Must be able to write to AEGIS_DECOY_FILES_DIR on this machine.
+    user: "${AEGIS_DECOY_UID:-1000}:${AEGIS_DECOY_GID:-1000}"
+    environment:
+      <<: *environment
+      AEGIS_DECOY_CONFIG_DIR: /decoy-config
+      AEGIS_DECOY_LOG_DIR: /decoy-logs
+      AEGIS_DECOY_FILES_DIR: /decoy-files
+    stop_grace_period: 20s
+    volumes:
+      - decoy_config:/decoy-config
+      - decoy_logs:/decoy-logs:ro
+      - type: bind
+        source: ${AEGIS_DECOY_FILES_DIR:-../decoys/files}
+        target: /decoy-files
+        bind:
+          create_host_path: false
+      - *config
+    healthcheck:
+      <<: *health
+      test: ["CMD", "python", "-c", "import urllib.request as r; r.urlopen('http://127.0.0.1:8005/api/v1/health/live', timeout=3)"]
+    mem_limit: 512m
+
+  # OpenCanary. Treat this container as hostile: attackers are meant to connect to it.
+  # It publishes every port below while it is running. They accept only local
+  # connections unless AEGIS_DECOY_BIND is changed. It gets no secrets: never add
+  # env_file, secrets or another network.
+  decoy-sensor:
+    <<: *hardening
+    build:
+      context: ..
+      dockerfile: infra/sensor/Dockerfile
+    profiles: [decoys]
+    init: true
+    networks: [decoy]
+    # Docker would otherwise forward DNS lookups, which could be used to send data out.
+    dns: ["127.0.0.1"]
+    ports:
+      # The container ports must match deception/sensor.py and
+      # infra/sensor/supervisor.py.
+      - "${AEGIS_DECOY_BIND:-127.0.0.1}:${AEGIS_DECOY_FTP_PORT:-12121}:2121"
+      - "${AEGIS_DECOY_BIND:-127.0.0.1}:${AEGIS_DECOY_HTTP_PORT:-18080}:8080"
+      - "${AEGIS_DECOY_BIND:-127.0.0.1}:${AEGIS_DECOY_SSH_PORT:-12222}:2222"
+      - "${AEGIS_DECOY_BIND:-127.0.0.1}:${AEGIS_DECOY_TELNET_PORT:-12323}:2323"
+      - "${AEGIS_DECOY_BIND:-127.0.0.1}:${AEGIS_DECOY_MYSQL_PORT:-13306}:3306"
+      - "${AEGIS_DECOY_BIND:-127.0.0.1}:${AEGIS_DECOY_REDIS_PORT:-16379}:6379"
+    volumes:
+      - decoy_config:/config:ro
+      - decoy_logs:/logs
+    tmpfs:
+      - /tmp:size=16m,uid=10002,gid=10002,mode=0700,noexec,nosuid,nodev
+    cpus: 0.5
+    mem_limit: 256m
+    memswap_limit: 256m
+    pids_limit: 64
+    ulimits:
+      nofile: 1024
+      core: 0
+    logging:
+      driver: json-file
+      options:
+        max-size: 1m
+        max-file: "2"
+
+  # An optional copy of the graph. Set AEGIS_NEO4J_URI=bolt://neo4j:7687 in .env.
+  neo4j:
+    image: neo4j:5-community
+    profiles: [neo4j]
+    restart: unless-stopped
+    networks: [default, edge]
+    environment:
+      NEO4J_AUTH_FILE: /run/secrets/neo4j_auth
+      NEO4J_server_memory_heap_initial__size: 512m
+      NEO4J_server_memory_heap_max__size: 512m
+      NEO4J_server_memory_pagecache_size: 256m
+      NEO4J_dbms_usage__report_enabled: "false"
+    secrets: [neo4j_auth]
+    ports:
+      - "127.0.0.1:${AEGIS_NEO4J_HTTP_PORT:-7474}:7474"
+      - "127.0.0.1:${AEGIS_NEO4J_BOLT_PORT:-7687}:7687"
+    volumes:
+      - neo4j_data:/data
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1280m
+
+  # One-off tools (the "tools" profile). Every model they save stays inactive.
+
+  trainer:
+    <<: *python
+    profiles: [tools]
+    build:
+      context: ..
+      dockerfile: infra/python.Dockerfile
+      args:
+        EXTRAS: backend detection
+        PACKAGES: shared backend detection
+    entrypoint: ["python", "-m", "detection.manage"]
+    command: ["list-models"]
+    restart: "no"
+    volumes:
+      - models:/models
+      - *datasets
+    mem_limit: 3g
+
+  ai-models:
+    <<: *python
+    profiles: [tools]
+    build:
+      context: ..
+      dockerfile: infra/python.Dockerfile
+      args:
+        EXTRAS: backend ai
+        PACKAGES: shared backend detection
+    entrypoint: ["python", "-m", "detection.ai.manage"]
+    command: ["list-models"]
+    restart: "no"
+    volumes:
+      - models:/models
+      - *datasets
+    mem_limit: 3g
+
+  prediction-trainer:
+    <<: *python
+    profiles: [tools]
+    build:
+      context: ..
+      dockerfile: infra/python.Dockerfile
+      args:
+        EXTRAS: backend prediction gnn
+        PACKAGES: shared backend detection intelligence prediction
+    entrypoint: ["python", "-m", "prediction.manage"]
+    command: ["list-models"]
+    restart: "no"
+    volumes:
+      - models:/models
+      - *config
+    mem_limit: 3g
+
+networks:
+  default:
+    internal: true
+  edge: {}
+  policy:
+    internal: true
+  twin:
+    internal: true
+  # Published ports do not work on an internal network. Without address translation,
+  # replies still work, but the sensor cannot normally reach the internet itself. This
+  # is not a full firewall: the sensor may still reach this machine.
+  decoy:
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.enable_ip_masquerade: "false"
+      com.docker.network.bridge.enable_icc: "false"
+
+configs:
+  redis_conf:
+    content: |
+      include /run/secrets/redis_auth
+      appendonly yes
+      # Sync every write to disk, so accepted events survive a crash.
+      appendfsync always
+      maxmemory 256mb
+      # Reject writes when full, instead of silently dropping queued events.
+      maxmemory-policy noeviction
+
+# Created by "./aegis.sh init", in a folder that only your account can open.
+secrets:
+  aegis_db_password:
+    file: ${AEGIS_SECRETS_DIR:-../secrets}/aegis_db_password
+  aegis_redis_password:
+    file: ${AEGIS_SECRETS_DIR:-../secrets}/aegis_redis_password
+  redis_auth:
+    file: ${AEGIS_SECRETS_DIR:-../secrets}/redis_auth
+  aegis_neo4j_password:
+    file: ${AEGIS_SECRETS_DIR:-../secrets}/aegis_neo4j_password
+  neo4j_auth:
+    file: ${AEGIS_SECRETS_DIR:-../secrets}/neo4j_auth
+  response_master_key:
+    file: ${AEGIS_SECRETS_DIR:-../secrets}/response_master_key
+
+volumes:
+  audit_anchor:
+  models:
+  neo4j_data:
+  postgres_data:
+  redis_data:
+  # Size-limited and kept only in memory. They are emptied when every container using
+  # them stops.
+  decoy_config:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: "size=1m,uid=${AEGIS_DECOY_UID:-1000},gid=${AEGIS_DECOY_GID:-1000},mode=0755,noexec,nosuid,nodev"
+  decoy_logs:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: "size=16m,uid=10002,gid=10002,mode=0755,noexec,nosuid,nodev"

@@ -1,0 +1,34 @@
+# Secrets
+/secrets/*
+!/secrets/.gitkeep
+/backups/
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# Frontend
+node_modules/
+*.tsbuildinfo
+
+# Runtime data and model artifacts
+/data/
+/models/
+/datasets/*
+!/datasets/.gitkeep
+/decoys/files/*
+!/decoys/files/.gitkeep
+*.log
+
+# Editors
+.idea/
+.vscode/

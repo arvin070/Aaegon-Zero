@@ -1,0 +1,59 @@
+[Unit]
+Description=AegisZero X endpoint telemetry agent
+After=network.target systemd-journald.service
+
+[Service]
+Type=exec
+ExecStart=/opt/aegiszero-agent/python/bin/python3.12 -P -s -B -m agent run
+WorkingDirectory=/
+Environment=PYTHONPATH=/opt/aegiszero-agent/lib
+Environment=AEGIS_AGENT_STATE_DIR=%S/aegis-agent
+Environment=AEGIS_AGENT_TOKEN_FILE=%d/api-token
+EnvironmentFile=/etc/aegiszero/agent.env
+LoadCredential=api-token:/etc/aegiszero/agent-token
+Restart=on-failure
+RestartSec=10
+# 78 (EX_CONFIG): unauthorized device or invalid configuration.
+RestartPreventExitStatus=78
+TimeoutStopSec=45
+
+# Unprivileged temporary user. The journal group is its only extra access.
+DynamicUser=yes
+SupplementaryGroups=systemd-journal
+StateDirectory=aegis-agent
+StateDirectoryMode=0700
+UMask=0077
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+
+# The host's /proc and network namespace stay visible because the agent monitors them.
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+DevicePolicy=closed
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+Nice=10
+CPUQuota=20%
+MemoryMax=256M
+TasksMax=16
+
+[Install]
+WantedBy=multi-user.target

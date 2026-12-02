@@ -1,0 +1,54 @@
+[Unit]
+Description=AegisZero X containment enforcer
+After=network.target systemd-logind.service
+
+[Service]
+Type=notify
+NotifyAccess=main
+ExecStart=/usr/bin/python3 -I -B /opt/aegiszero-enforcer run
+# Runs after every stop or crash, and undoes anything still in effect.
+ExecStopPost=/usr/bin/python3 -I -B /opt/aegiszero-enforcer rollback
+Restart=on-failure
+RestartSec=10
+# 78 (EX_CONFIG): the settings are invalid or unsafe.
+RestartPreventExitStatus=78
+# If the enforcer hangs, systemd stops it, which also undoes everything.
+WatchdogSec=120
+TimeoutStopSec=90
+WorkingDirectory=/
+StateDirectory=aegis-enforcer
+StateDirectoryMode=0700
+UMask=0077
+
+# Root is needed to talk to systemd. These two permissions allow it to pause a process
+# and change nftables. It cannot read other users' files or process memory.
+User=root
+CapabilityBoundingSet=CAP_KILL CAP_NET_ADMIN
+AmbientCapabilities=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+DevicePolicy=closed
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+MemoryMax=128M
+TasksMax=16
+
+[Install]
+WantedBy=multi-user.target

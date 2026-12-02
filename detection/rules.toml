@@ -1,0 +1,229 @@
+# Signature rules, validated at startup. Change the version whenever a rule changes.
+# Risk is 100 x impact x confidence: 20 low, 40 medium, 65 high, 85 critical.
+version = "1"
+
+# Authentication
+
+[[rules]]
+id = "AUTH-001"
+title = "Repeated authentication failures from one address"
+description = "One address failed to sign in many times, which suggests password guessing."
+kind = "authentication"
+category = "brute_force"
+impact = 0.7
+confidence = 0.9
+group_by = ["source_ip"]
+technique_ids = ["T1110.001"]
+conditions = [{ field = "outcome", op = "in", values = ["failure"] }]
+threshold = { count = 10, window_seconds = 300 }
+
+[[rules]]
+id = "AUTH-002"
+title = "Password spraying from one address"
+description = "One address failed to sign in to several different accounts."
+kind = "authentication"
+category = "brute_force"
+impact = 0.8
+confidence = 0.85
+group_by = ["source_ip"]
+technique_ids = ["T1110.003"]
+conditions = [{ field = "outcome", op = "in", values = ["failure"] }]
+threshold = { count = 5, window_seconds = 600, distinct = "username" }
+
+[[rules]]
+id = "AUTH-003"
+title = "SSH login after repeated failures"
+description = "An address signed in over SSH soon after many failures. A password may have been guessed."
+kind = "authentication"
+category = "brute_force"
+impact = 0.95
+confidence = 0.9
+group_by = ["source_ip"]
+after = "AUTH-001"
+after_seconds = 900
+technique_ids = ["T1078", "T1110"]
+conditions = [
+    { field = "outcome", op = "in", values = ["success"] },
+    { field = "method", op = "starts_with", values = ["ssh:"] },
+]
+
+[[rules]]
+id = "AUTH-004"
+title = "Repeated local authentication failures"
+description = "Local sign-in or privilege prompts failed repeatedly for one account."
+kind = "authentication"
+category = "brute_force"
+impact = 0.7
+confidence = 0.6
+group_by = ["username", "method"]
+technique_ids = ["T1110.001"]
+conditions = [
+    { field = "outcome", op = "in", values = ["failure"] },
+    { field = "method", op = "starts_with", values = ["pam:"] },
+]
+threshold = { count = 5, window_seconds = 300 }
+
+# Processes
+
+[[rules]]
+id = "PROC-001"
+title = "Program run from a temporary directory"
+description = "A program ran from a directory any user can write to. Some installers and AppImages also do this."
+kind = "process"
+category = "malware"
+impact = 0.7
+confidence = 0.5
+group_by = ["executable"]
+technique_ids = ["T1059"]
+conditions = [
+    { field = "action", op = "in", values = ["started"] },
+    { field = "executable", op = "starts_with", values = ["/tmp/", "/var/tmp/", "/dev/shm/"] },
+]
+
+[[rules]]
+id = "PROC-002"
+title = "Offensive security tool started"
+description = "The process name matches a scanning, password-guessing or tunnelling tool. Authorized testing also triggers this rule."
+kind = "process"
+category = "reconnaissance"
+impact = 0.7
+confidence = 0.6
+group_by = ["executable_name"]
+technique_ids = ["T1046"]
+conditions = [
+    { field = "action", op = "in", values = ["started"] },
+    { field = "executable_name", op = "in", values = ["nmap", "masscan", "zmap", "hydra", "medusa", "ncrack", "linpeas", "linpeas.sh", "pspy32", "pspy64", "chisel", "ligolo-agent"] },
+]
+
+[[rules]]
+id = "PROC-003"
+title = "Cryptocurrency miner started"
+description = "The process name matches a known cryptocurrency miner."
+kind = "process"
+category = "malware"
+impact = 0.8
+confidence = 0.85
+group_by = ["executable_name"]
+technique_ids = ["T1496"]
+conditions = [
+    { field = "action", op = "in", values = ["started"] },
+    { field = "executable_name", op = "in", values = ["xmrig", "xmr-stak", "minerd", "cpuminer", "kdevtmpfsi", "kinsing"] },
+]
+
+# Network
+
+[[rules]]
+id = "NET-001"
+title = "One address connected to several local ports"
+description = "One address connected to several open ports in a short time, which suggests port scanning."
+kind = "network"
+category = "reconnaissance"
+impact = 0.6
+confidence = 0.8
+group_by = ["source_ip"]
+technique_ids = ["T1046"]
+conditions = [{ field = "direction", op = "in", values = ["inbound"] }]
+threshold = { count = 5, window_seconds = 120, distinct = "destination_port" }
+
+[[rules]]
+id = "NET-002"
+title = "Outbound sweep of remote access services"
+description = "This device contacted many hosts on a remote access or file sharing port. It may be compromised and looking for other targets."
+kind = "network"
+category = "reconnaissance"
+impact = 0.85
+confidence = 0.8
+group_by = ["destination_port"]
+technique_ids = ["T1021", "T1046"]
+conditions = [
+    { field = "direction", op = "in", values = ["outbound"] },
+    { field = "destination_port", op = "in", values = [22, 23, 445, 3389, 5900] },
+]
+threshold = { count = 20, window_seconds = 120, distinct = "destination_ip" }
+
+[[rules]]
+id = "NET-003"
+title = "Outbound connection to a commonly abused port"
+description = "The destination port is often used by malware or miners. Legitimate services can use it too."
+kind = "network"
+category = "malware"
+impact = 0.6
+confidence = 0.4
+group_by = ["destination_ip", "destination_port"]
+technique_ids = ["T1571"]
+conditions = [
+    { field = "direction", op = "in", values = ["outbound"] },
+    { field = "destination_port", op = "in", values = [1337, 3333, 4444, 5555, 6667, 14444, 31337] },
+]
+
+# Files. Package updates and administrators can also make these changes.
+
+[[rules]]
+id = "FILE-001"
+title = "Global library preload file changed"
+description = "/etc/ld.so.preload loads code into almost every program, so rootkits often use it."
+kind = "file"
+category = "persistence"
+impact = 0.95
+confidence = 0.9
+group_by = ["path"]
+technique_ids = ["T1574.006"]
+conditions = [
+    { field = "path", op = "in", values = ["/etc/ld.so.preload"] },
+    { field = "action", op = "in", values = ["created", "modified"] },
+]
+
+[[rules]]
+id = "FILE-002"
+title = "Account or privilege settings changed"
+description = "A file that controls accounts, groups or sudo access changed."
+kind = "file"
+category = "privilege_escalation"
+impact = 0.8
+confidence = 0.6
+group_by = ["path"]
+technique_ids = ["T1098"]
+conditions = [{ field = "path", op = "starts_with", values = ["/etc/passwd", "/etc/group", "/etc/sudoers"] }]
+
+[[rules]]
+id = "FILE-003"
+title = "Sign-in security settings changed"
+description = "PAM or SSH server settings changed, which can weaken or bypass sign-in security."
+kind = "file"
+category = "persistence"
+impact = 0.8
+confidence = 0.6
+group_by = ["path"]
+technique_ids = ["T1556"]
+conditions = [{ field = "path", op = "starts_with", values = ["/etc/pam.d/", "/etc/ssh/sshd_config"] }]
+
+[[rules]]
+id = "FILE-004"
+title = "Automatic startup or scheduled task changed"
+description = "A systemd or cron entry was added or changed. It can run a program automatically."
+kind = "file"
+category = "persistence"
+impact = 0.7
+confidence = 0.5
+group_by = ["path"]
+technique_ids = ["T1053.003", "T1543.002"]
+conditions = [
+    { field = "action", op = "in", values = ["created", "modified"] },
+    { field = "path", op = "starts_with", values = ["/etc/systemd/system/", "/etc/crontab", "/etc/cron.d"] },
+]
+
+[[rules]]
+id = "FILE-005"
+title = "Setuid or setgid program added or changed"
+description = "A program in a monitored program directory can run with its owner's or group's privileges."
+kind = "file"
+category = "privilege_escalation"
+impact = 0.9
+confidence = 0.8
+group_by = ["path"]
+technique_ids = ["T1548.001"]
+conditions = [
+    { field = "action", op = "in", values = ["created", "modified"] },
+    { field = "path", op = "starts_with", values = ["/usr/local/bin/"] },
+    { field = "mode", op = "has_bits", values = [2048, 1024] },
+]

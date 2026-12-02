@@ -1,0 +1,68 @@
+# Made-up infrastructure for the demo. The vulnerability IDs are not real.
+version = "demo-1"
+reviewed_on = 2026-11-30
+
+[[assets]]
+id = "demo-web-01"
+name = "Demo web server"
+criticality = "medium"
+
+[[assets.services]]
+name = "https"
+endpoint = "tcp/443"
+
+[[assets.services]]
+name = "ssh"
+endpoint = "tcp/22"
+
+[[assets.vulnerabilities]]
+id = "DEMO-VULN-1"
+service = "https"
+grants = "user"
+cvss = 8.1
+epss = 0.35
+
+[[assets.vulnerabilities]]
+id = "DEMO-VULN-2"
+grants = "admin"
+cvss = 7.8
+epss = 0.1
+
+[[assets]]
+id = "demo-db-01"
+name = "Demo database server"
+criticality = "critical"
+
+[[assets.services]]
+name = "ssh"
+endpoint = "tcp/22"
+
+[[assets]]
+id = "demo-laptop-01"
+name = "Demo laptop"
+criticality = "low"
+
+[[reachability]]
+source = "internet"
+target = "demo-web-01"
+endpoints = ["tcp/22", "tcp/443"]
+
+[[reachability]]
+source = "demo-web-01"
+target = "demo-db-01"
+endpoints = ["tcp/22"]
+
+[[reachability]]
+source = "demo-laptop-01"
+target = "demo-web-01"
+endpoints = ["tcp/22", "tcp/443"]
+
+[[identities]]
+id = "demo-deploy"
+mfa = false
+sessions = ["demo-web-01"]
+
+[[identities.grants]]
+asset = "demo-db-01"
+service = "ssh"
+level = "admin"

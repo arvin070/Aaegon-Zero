@@ -1,0 +1,77 @@
+# Authorized infrastructure, used for attack predictions, the digital twin and decoy
+# placement. Restart the prediction, twin and deception services after editing this
+# file: invalid settings stop them from starting.
+#
+# - This file describes your systems. Nothing here is scanned or tested.
+# - Every asset must also be listed in AEGIS_AUTHORIZED_ASSETS.
+# - Never put passwords, keys or tokens in this file.
+# - Update version and reviewed_on after each review. Details not reviewed for more
+#   than 30 days make predictions less certain.
+
+version = "1"
+reviewed_on = 2026-11-30
+
+# criticality: low, medium, high or critical.
+#
+# [[assets]]
+# id = "host-0123456789abcdef0123456789abcdef"
+# name = "Web server"
+# criticality = "medium"
+#
+# [[assets.services]]
+# name = "https"
+# endpoint = "tcp/443"
+#
+# Leave out "service" if an attacker must already have access to the device.
+# - grants: "user" or "admin" access.
+# - epss: chance of exploitation in the next 30 days, from 0 to 1 (optional).
+# - known_exploited: whether attackers are known to use it, as in CISA's KEV list.
+# - mitigated: whether another control makes it harder to exploit. Once it is fixed,
+#   remove the entry.
+#
+# [[assets.vulnerabilities]]
+# id = "CVE-0000-00000"
+# service = "https"
+# grants = "user"
+# cvss = 8.1
+# epss = 0.12
+# known_exploited = false
+# mitigated = false
+#
+# [[assets]]
+# id = "host-fedcba9876543210fedcba9876543210"
+# name = "Database server"
+# criticality = "critical"
+#
+# [[assets.services]]
+# name = "ssh"
+# endpoint = "tcp/22"
+#
+# Allowed connections. The source is an asset ID or "internet". Use ["any"] for
+# every service on the target.
+#
+# [[reachability]]
+# source = "internet"
+# target = "host-0123456789abcdef0123456789abcdef"
+# endpoints = ["tcp/443"]
+#
+# [[reachability]]
+# source = "host-0123456789abcdef0123456789abcdef"
+# target = "host-fedcba9876543210fedcba9876543210"
+# endpoints = ["tcp/22"]
+#
+# Accounts and their access. Use a label for id, not a person's name or email.
+# - sessions: assets where the account signs in or its credentials are stored.
+# - mfa: whether every sign-in needs a second factor.
+#
+# [[identities]]
+# id = "deploy-account"
+# mfa = false
+# sessions = ["host-0123456789abcdef0123456789abcdef"]
+#
+# Leave out "service" for local access, such as sudo.
+#
+# [[identities.grants]]
+# asset = "host-fedcba9876543210fedcba9876543210"
+# service = "ssh"
+# level = "admin"

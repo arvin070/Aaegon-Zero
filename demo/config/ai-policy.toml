@@ -1,0 +1,14 @@
+# Made-up policy for the demo.
+version = "demo-1"
+
+[[applications]]
+asset_id = "app-demo-assistant"
+
+[[applications.agents]]
+id = "demo-agent"
+max_actions_per_minute = 30
+
+[[applications.agents.tools]]
+name = "search_docs"
+urls = ["docs.example.com"]
+requires_approval = false

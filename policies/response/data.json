@@ -1,0 +1,34 @@
+{
+  "aegis": {
+    "settings": {
+      "allowed_actions": [
+        "block_address",
+        "isolate_host",
+        "restrict_session",
+        "suspend_process"
+      ],
+      "min_duration_seconds": 60,
+      "max_duration_seconds": {
+        "block_address": 3600,
+        "isolate_host": 900,
+        "restrict_session": 1800,
+        "suspend_process": 1800
+      },
+      "min_engine_risk": {
+        "block_address": 40,
+        "isolate_host": 85,
+        "restrict_session": 60,
+        "suspend_process": 60
+      },
+      "required_approvals": {
+        "block_address": 1,
+        "isolate_host": 1,
+        "restrict_session": 1,
+        "suspend_process": 1
+      },
+      "isolation_criticality": ["low", "medium", "high"],
+      "max_active_per_asset": 5,
+      "max_isolated_assets": 1
+    }
+  }
+}
